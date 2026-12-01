@@ -1,0 +1,57 @@
+name: Build Video Mix
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: publish
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-vm
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: unpack
+        shell: bash
+        env:
+          BUILD_KEY: ${{ secrets.BUILD_KEY }}
+        run: node unpack.mjs source.bin .
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Điền khóa công khai bản quyền (nếu có secret VM_PUBLIC_KEY; không có thì ra bản miễn phí)
+        shell: pwsh
+        env:
+          VM_PUBLIC_KEY: ${{ secrets.VM_PUBLIC_KEY }}
+        run: ./VideoMix/tools/set-pubkey.ps1
+      - name: Đóng gói
+        shell: pwsh
+        run: |
+          $v = @(([xml](Get-Content VideoMix/VideoMix.csproj -Raw)).Project.PropertyGroup.Version | Where-Object { $_ })[0]
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Không đọc được <Version> trong VideoMix.csproj: '$v'" }
+          $ffmpeg = ./VideoMix/tools/get-ffmpeg.ps1 -OutDir ffmpeg-bundle
+          ./VideoMix/tools/make-release.ps1 -Version $v -GitHubRepo $env:GITHUB_REPOSITORY -AdminServer -SingleFile -FfmpegExe $ffmpeg -Notes "Video Mix $v" -OutDir dist
+          Remove-Item "dist/VideoMix-$v.zip"
+          Get-ChildItem dist | Format-Table Name, Length
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Đưa lên Releases
+        if: inputs.publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v$VERSION"
+          NOTES="Video Mix - Mr. Huỳnh $TAG. Windows: tải video_mix_win.zip, giải nén ra 1 tệp VideoMix-Setup.exe rồi chạy để cài vào máy. Bộ cài kèm sẵn .NET và ffmpeg, máy không cần cài thêm gì."
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "Video Mix $TAG" --notes "$NOTES" --target "${{ github.sha }}" || sleep 10
+          gh release upload "$TAG" dist/video_mix_win.zip dist/vm_win.json dist/manifest.json --clobber
+          gh release edit "$TAG" --latest || true
